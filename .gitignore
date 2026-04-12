@@ -16,3 +16,5 @@ IP/arm_m0/RevC/SMM_M0DS/synthesis/*_synth_log.txt
 # Arm collateral not needed for this benchmark build
 IP/arm_m0/documentation/
 IP/arm_m0/ARM_Cortex_M0_DesignStart_Eval_r2p0-00rel0_Release_Note.pdf
+ 
+ IP/arm_m0
