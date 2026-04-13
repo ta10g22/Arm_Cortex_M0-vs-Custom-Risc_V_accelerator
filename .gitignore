@@ -8,7 +8,7 @@ fpga/quartus/incremental_db/
 IP/arm_m0/RevC/SMM_M0DS/synthesis/db/
 IP/arm_m0/RevC/SMM_M0DS/synthesis/incremental_db/
 IP/arm_m0/RevC/SMM_M0DS/synthesis/output_files/
-IP/arm_m0/RevC/SMM_M0DS/synthesis/*.qws w
+IP/arm_m0/RevC/SMM_M0DS/synthesis/*.qws
 IP/arm_m0/RevC/SMM_M0DS/synthesis/*.done
 IP/arm_m0/RevC/SMM_M0DS/synthesis/*_assignment_defaults.qdf
 IP/arm_m0/RevC/SMM_M0DS/synthesis/*_synth_log.txt

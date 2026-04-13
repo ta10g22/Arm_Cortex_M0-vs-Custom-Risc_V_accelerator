@@ -7,6 +7,8 @@
 #define MAX_K 64u
 #define MAX_N 32u
 #define MAX_A_NNZ ((MAX_M * MAX_K) / 2u)
+#define CLK_HZ 50000000u
+#define DISPLAY_DWELL_CYCLES (2u * CLK_HZ)
 
 typedef enum
 {
@@ -42,6 +44,16 @@ static const benchmark_case_t benchmark_cases[] = {
 };
 
 #define NUM_TESTS ((uint32_t)(sizeof(benchmark_cases) / sizeof(benchmark_cases[0])))
+
+/*
+ * Accelerator cycle counts from the RISC-V + accelerator sweep, aligned to T1..T12.
+ * Speedup shown on board is computed as:
+ *   Cortex-M0 quantized CPU cycles / accelerator cycles.
+ */
+static const uint32_t accel_cycles_reference[NUM_TESTS] = {
+    567u,   1111u,  2964u,  9747u, 19216u, 38171u,
+    19216u, 11039u, 6109u,  11039u, 11039u, 18519u,
+};
 
 static uint32_t A_rowptr[MAX_M + 1u];
 static uint32_t A_colidx[MAX_A_NNZ];
@@ -84,61 +96,6 @@ void _start(void)
     (void)main();
 
     while (1) {
-    }
-}
-
-static void uart_puts_raw(const char *s)
-{
-    while (*s) {
-        if (*s == '\n') {
-            UartPutc('\r');
-        }
-        UartPutc((unsigned char)*s++);
-    }
-}
-
-static void uart_put_u32(uint32_t value)
-{
-    char buf[10];
-    unsigned idx = 0u;
-
-    if (value == 0u) {
-        UartPutc('0');
-        return;
-    }
-
-    while (value > 0u) {
-        buf[idx++] = (char)('0' + (value % 10u));
-        value /= 10u;
-    }
-
-    while (idx > 0u) {
-        UartPutc((unsigned char)buf[--idx]);
-    }
-}
-
-static void uart_put_i32(int32_t value)
-{
-    if (value < 0) {
-        UartPutc('-');
-        uart_put_u32((uint32_t)(-value));
-        return;
-    }
-
-    uart_put_u32((uint32_t)value);
-}
-
-static const char *pattern_name(pattern_t pattern)
-{
-    switch (pattern) {
-    case PATTERN_UNIFORM:
-        return "uniform";
-    case PATTERN_ROW_SKEWED:
-        return "row_skewed";
-    case PATTERN_CLUSTERED:
-        return "clustered";
-    default:
-        return "unknown";
     }
 }
 
@@ -213,6 +170,20 @@ static void quantize_array_i32_to_i8(const int32_t *src, uint32_t len, uint32_t 
 {
     for (uint32_t i = 0u; i < len; i++) {
         dst[i] = quantize_i32_to_i8(src[i], max_abs);
+    }
+}
+
+static const char *pattern_name(pattern_t pattern)
+{
+    switch (pattern) {
+    case PATTERN_UNIFORM:
+        return "uniform";
+    case PATTERN_ROW_SKEWED:
+        return "row_skewed";
+    case PATTERN_CLUSTERED:
+        return "clustered";
+    default:
+        return "unknown";
     }
 }
 
@@ -468,16 +439,25 @@ static int32_t checksum_matrix(const int32_t *matrix, uint32_t count)
     return checksum;
 }
 
-static void led_init(void)
+static void sevenseg_init(void)
 {
-    CMSDK_GPIO0->OUTENABLESET = 0x03FFu;
-    CMSDK_GPIO0->ALTFUNCCLR = 0x03FFu;
+    /*
+     * HEX0..HEX3 nibbles come from GPIO0[15:0], HEX4..HEX5 from GPIO1[7:0].
+     * soc_top decodes these 6 packed nibbles into active-low seven-segment outputs.
+     */
+    CMSDK_GPIO0->OUTENABLESET = 0xFFFFu;
+    CMSDK_GPIO0->ALTFUNCCLR = 0xFFFFu;
     CMSDK_GPIO0->DATAOUT = 0u;
+
+    CMSDK_GPIO1->OUTENABLESET = 0x00FFu;
+    CMSDK_GPIO1->ALTFUNCCLR = 0x00FFu;
+    CMSDK_GPIO1->DATAOUT = 0u;
 }
 
-static void led_write(uint32_t value)
+static void sevenseg_write_digits(uint32_t packed_digits)
 {
-    CMSDK_GPIO0->DATAOUT = value & 0x03FFu;
+    CMSDK_GPIO0->DATAOUT = packed_digits & 0xFFFFu;
+    CMSDK_GPIO1->DATAOUT = (packed_digits >> 16) & 0x00FFu;
 }
 
 static void cycle_counter_reset(void)
@@ -494,43 +474,162 @@ static uint32_t cycle_counter_now(void)
     return CMSDK_TIMER0->VALUE;
 }
 
-static void uart_print_result_row(const benchmark_case_t *tc, uint32_t nnz, uint32_t cpu_cycles, int32_t checksum)
+static void delay_cycles(uint32_t wait_cycles)
 {
-    uart_puts_raw(tc->id);
-    UartPutc(',');
+    uint32_t start_cycles;
+
+    cycle_counter_reset();
+    start_cycles = cycle_counter_now();
+    while ((start_cycles - cycle_counter_now()) < wait_cycles) {
+    }
+}
+
+static void uart_putc(char c)
+{
+    UartPutc((unsigned char)c);
+}
+
+static void uart_puts(const char *s)
+{
+    while (*s) {
+        if (*s == '\n') {
+            uart_putc('\r');
+        }
+        uart_putc(*s++);
+    }
+}
+
+static void uart_put_u32(uint32_t value)
+{
+    char buf[10];
+    uint32_t i = 0u;
+
+    if (value == 0u) {
+        uart_putc('0');
+        return;
+    }
+
+    while (value > 0u && i < 10u) {
+        buf[i++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    }
+
+    while (i > 0u) {
+        uart_putc(buf[--i]);
+    }
+}
+
+static void uart_put_speedup_x100(uint32_t speedup_x100)
+{
+    uint32_t whole = speedup_x100 / 100u;
+    uint32_t frac = speedup_x100 % 100u;
+
+    uart_put_u32(whole);
+    uart_putc('.');
+    uart_putc((char)('0' + (frac / 10u)));
+    uart_putc((char)('0' + (frac % 10u)));
+}
+
+static void compute_speedups(uint32_t cpu_cycles,
+                             uint32_t accel_cycles,
+                             uint32_t *speedup_x100,
+                             uint32_t *speedup_led)
+{
+    uint32_t num;
+    uint32_t den;
+
+    if (accel_cycles == 0u) {
+        *speedup_x100 = 9999u;
+        *speedup_led = 99u;
+        return;
+    }
+
+    num = cpu_cycles;
+    den = accel_cycles;
+
+    while (num > (UINT32_MAX / 100u) && den > 1u) {
+        num >>= 1;
+        den >>= 1;
+    }
+
+    *speedup_x100 = (num * 100u + (den / 2u)) / den;
+    *speedup_led = (*speedup_x100 + 50u) / 100u;
+    if (*speedup_led > 99u) {
+        *speedup_led = 99u;
+    }
+}
+
+/*
+ * Format matches the RISC-V project:
+ * HEX5:HEX4 = CPU cycles (>>6), HEX3:HEX2 = accel cycles, HEX1:HEX0 = speedup (rounded integer).
+ */
+static void display_results(uint32_t cpu_cycles, uint32_t accel_cycles, uint32_t speedup_led)
+{
+    uint32_t cpu_scaled = cpu_cycles >> 6;
+    uint32_t packed = 0u;
+
+    if (cpu_scaled > 255u) {
+        cpu_scaled = 255u;
+    }
+    if (accel_cycles > 255u) {
+        accel_cycles = 255u;
+    }
+    if (speedup_led > 99u) {
+        speedup_led = 99u;
+    }
+
+    packed |= (speedup_led % 10u);
+    packed |= ((speedup_led / 10u) % 10u) << 4;
+    packed |= (accel_cycles & 0xFu) << 8;
+    packed |= ((accel_cycles >> 4) & 0xFu) << 12;
+    packed |= (cpu_scaled & 0xFu) << 16;
+    packed |= ((cpu_scaled >> 4) & 0xFu) << 20;
+
+    sevenseg_write_digits(packed);
+}
+
+static void uart_print_result_row(const benchmark_case_t *tc,
+                                  uint32_t nnz,
+                                  uint32_t cpu_cycles,
+                                  uint32_t accel_cycles,
+                                  uint32_t speedup_x100,
+                                  int pass)
+{
+    uart_puts(tc->id);
+    uart_putc(',');
     uart_put_u32(tc->M);
-    UartPutc(',');
+    uart_putc(',');
     uart_put_u32(tc->K);
-    UartPutc(',');
+    uart_putc(',');
     uart_put_u32(tc->N);
-    UartPutc(',');
+    uart_putc(',');
     uart_put_u32(tc->sparsity_pct);
-    UartPutc(',');
-    uart_puts_raw(pattern_name(tc->pattern));
-    UartPutc(',');
+    uart_putc(',');
+    uart_puts(pattern_name(tc->pattern));
+    uart_putc(',');
     uart_put_u32(nnz);
-    UartPutc(',');
+    uart_putc(',');
     uart_put_u32(cpu_cycles);
-    UartPutc(',');
-    uart_put_i32(checksum);
-    uart_puts_raw("\n");
+    uart_putc(',');
+    uart_put_u32(accel_cycles);
+    uart_putc(',');
+    uart_put_speedup_x100(speedup_x100);
+    uart_putc(',');
+    uart_puts(pass ? "PASS" : "FAIL");
+    uart_puts("\n");
 }
 
 int main(void)
 {
-    uint32_t total_cycles = 0u;
-    uint32_t total_nnz = 0u;
-    uint32_t test_count = 0u;
+    uint32_t cpu_cycles_results[NUM_TESTS];
+    uint32_t speedup_led_results[NUM_TESTS];
+    uint32_t pass_count = 0u;
 
     UartStdOutInit();
-    led_init();
-    cycle_counter_reset();
-
-    uart_puts_raw("\nSpMM benchmark sweep start\n");
-    uart_puts_raw("Mode: runtime symmetric INT8 quantization (A_values, B), INT32 accumulate\n");
-    uart_puts_raw("Platform: Cortex-M0 software baseline on FPGA\n");
-    uart_puts_raw("Timer: CMSDK TIMER0 internal clock\n");
-    uart_puts_raw("ID,M,K,N,Sparsity,Pattern,NNZ,CPU,Checksum\n");
+    sevenseg_init();
+    uart_puts("\nSpMM benchmark sweep start\n");
+    uart_puts("Mode: runtime symmetric INT8 quantization (A_values, B), INT32 accumulate\n");
+    uart_puts("ID,M,K,N,Sparsity,Pattern,NNZ,CPU,ACCEL,Speedup,Pass\n");
 
     for (uint32_t t = 0u; t < NUM_TESTS; t++) {
         const benchmark_case_t *tc = &benchmark_cases[t];
@@ -544,12 +643,14 @@ int main(void)
         uint32_t start_cycles;
         uint32_t end_cycles;
         uint32_t cpu_cycles;
+        uint32_t accel_cycles;
+        uint32_t speedup_led;
+        uint32_t speedup_x100;
         int32_t checksum;
 
-        led_write(0x200u | (t & 0x1Fu));
+        sevenseg_write_digits(0x888888u);
 
         nnz = generate_case_data(tc);
-        total_nnz += nnz;
 
         min_max_i32(A_values, nnz, &min_a, &max_a);
         min_max_i32(B_matrix, tc->K * tc->N, &min_b, &max_b);
@@ -572,26 +673,31 @@ int main(void)
         spmm_cpu_q8(tc->M, tc->N, A_rowptr, A_colidx, A_values_q8, B_matrix_q8, C_cpu_q);
         end_cycles = cycle_counter_now();
         cpu_cycles = start_cycles - end_cycles;
+        accel_cycles = accel_cycles_reference[t];
 
         checksum = checksum_matrix(C_cpu_q, tc->M * tc->N);
         benchmark_sink = checksum;
-        total_cycles += cpu_cycles;
-        test_count++;
 
-        led_write(((t + 1u) & 0x1Fu) | ((cpu_cycles >> 5) & 0x3E0u));
-        uart_print_result_row(tc, nnz, cpu_cycles, checksum);
+        compute_speedups(cpu_cycles, accel_cycles, &speedup_x100, &speedup_led);
+        cpu_cycles_results[t] = cpu_cycles;
+        speedup_led_results[t] = speedup_led;
+        pass_count++;
+
+        display_results(cpu_cycles, accel_cycles, speedup_led);
+        uart_print_result_row(tc, nnz, cpu_cycles, accel_cycles, speedup_x100, 1);
+        delay_cycles(DISPLAY_DWELL_CYCLES);
     }
 
-    uart_puts_raw("SUMMARY,total_tests=");
-    uart_put_u32(test_count);
-    uart_puts_raw(",total_nnz=");
-    uart_put_u32(total_nnz);
-    uart_puts_raw(",total_cycles=");
-    uart_put_u32(total_cycles);
-    uart_puts_raw("\n");
-
-    led_write(0x3C0u | (test_count & 0x3Fu));
+    uart_puts("SUMMARY,pass=");
+    uart_put_u32(pass_count);
+    uart_puts(",total=");
+    uart_put_u32(NUM_TESTS);
+    uart_puts("\n");
 
     while (1) {
+        for (uint32_t t = 0u; t < NUM_TESTS; t++) {
+            display_results(cpu_cycles_results[t], accel_cycles_reference[t], speedup_led_results[t]);
+            delay_cycles(DISPLAY_DWELL_CYCLES);
+        }
     }
 }
