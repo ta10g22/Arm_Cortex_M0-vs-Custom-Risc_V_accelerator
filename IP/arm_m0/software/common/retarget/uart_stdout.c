@@ -31,8 +31,11 @@
 
 void UartStdOutInit(void)
 {
-  CMSDK_UART0->BAUDDIV = 16;
-  CMSDK_UART0->CTRL    = 0x41; // High speed test mode, TX only
+  /* APB UART transmits one bit every 16 baud ticks.
+   * With a 50 MHz peripheral clock, BAUDDIV=27 gives ~115.7 kbaud.
+   */
+  CMSDK_UART0->BAUDDIV = 27;
+  CMSDK_UART0->CTRL    = 0x01; // TX only, normal baud generator
   CMSDK_GPIO1->ALTFUNCSET = (1<<1); // Port enable
   return;
 }
@@ -55,4 +58,3 @@ void UartEndSimulation(void)
   UartPutc((char) 0x4); // End of simulation
   while(1);
 }
-
