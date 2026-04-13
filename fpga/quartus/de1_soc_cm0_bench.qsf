@@ -37,6 +37,8 @@ set_global_assignment -name MIF_FILE firmware.mif
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/RevC/SMM_M0DS/fpga_top/verilog
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/cores/cortexm0_designstart_r2p0/logical/cortexm0_integration/verilog
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/models/memories
+set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/cmsdk_ahb_to_sram/verilog
+set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/cmsdk_fpga_sram/verilog
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/cmsdk_ahb_to_apb/verilog
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/cmsdk_apb_subsystem/verilog
 set_global_assignment -name SEARCH_PATH ../../IP/arm_m0/logical/cmsdk_apb_slave_mux/verilog

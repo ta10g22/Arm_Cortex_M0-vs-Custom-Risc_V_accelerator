@@ -308,7 +308,7 @@ module soc_top (
     );
 
     cmsdk_ahb_ram #(
-        .MEM_TYPE(1),
+        .MEM_TYPE(2),
         .AW(RAM_AW),
         .filename(""),
         .WS_N(0),
