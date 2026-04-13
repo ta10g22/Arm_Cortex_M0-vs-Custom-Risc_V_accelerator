@@ -6,9 +6,11 @@
 #define MAX_M 64u
 #define MAX_K 64u
 #define MAX_N 32u
-#define MAX_A_NNZ ((MAX_M * MAX_K) / 2u)
+#define MAX_A_NNZ ((MAX_M * MAX_K) / 4u)
 #define CLK_HZ 50000000u
 #define DISPLAY_DWELL_CYCLES (2u * CLK_HZ)
+#define CPU_CYCLE_DIV 1024u
+#define ACCEL_CYCLE_DIV 256u
 
 typedef enum
 {
@@ -65,6 +67,8 @@ static int8_t B_matrix_q8[MAX_K * MAX_N];
 
 static volatile int32_t benchmark_sink;
 static uint32_t rng_state = 1u;
+static uint32_t gpio1_hex_byte = 0u;
+static uint32_t gpio1_led_byte = 0u;
 
 int main(void);
 
@@ -449,15 +453,27 @@ static void sevenseg_init(void)
     CMSDK_GPIO0->ALTFUNCCLR = 0xFFFFu;
     CMSDK_GPIO0->DATAOUT = 0u;
 
-    CMSDK_GPIO1->OUTENABLESET = 0x00FFu;
-    CMSDK_GPIO1->ALTFUNCCLR = 0x00FFu;
+    CMSDK_GPIO1->OUTENABLESET = 0xFFFFu;
+    CMSDK_GPIO1->ALTFUNCCLR = 0xFFFFu;
     CMSDK_GPIO1->DATAOUT = 0u;
+}
+
+static void gpio1_commit(void)
+{
+    CMSDK_GPIO1->DATAOUT = ((gpio1_led_byte & 0xFFu) << 8) | (gpio1_hex_byte & 0xFFu);
+}
+
+static void sevenseg_set_case_id(uint32_t case_id)
+{
+    gpio1_led_byte = case_id & 0xFFu;
+    gpio1_commit();
 }
 
 static void sevenseg_write_digits(uint32_t packed_digits)
 {
     CMSDK_GPIO0->DATAOUT = packed_digits & 0xFFFFu;
-    CMSDK_GPIO1->DATAOUT = (packed_digits >> 16) & 0x00FFu;
+    gpio1_hex_byte = (packed_digits >> 16) & 0x00FFu;
+    gpio1_commit();
 }
 
 static void cycle_counter_reset(void)
@@ -533,14 +549,14 @@ static void uart_put_speedup_x100(uint32_t speedup_x100)
 static void compute_speedups(uint32_t cpu_cycles,
                              uint32_t accel_cycles,
                              uint32_t *speedup_x100,
-                             uint32_t *speedup_led)
+                             uint32_t *speedup_display_int)
 {
     uint32_t num;
     uint32_t den;
 
     if (accel_cycles == 0u) {
         *speedup_x100 = 9999u;
-        *speedup_led = 99u;
+        *speedup_display_int = 99u;
         return;
     }
 
@@ -553,35 +569,38 @@ static void compute_speedups(uint32_t cpu_cycles,
     }
 
     *speedup_x100 = (num * 100u + (den / 2u)) / den;
-    *speedup_led = (*speedup_x100 + 50u) / 100u;
-    if (*speedup_led > 99u) {
-        *speedup_led = 99u;
+    *speedup_display_int = (*speedup_x100 + 50u) / 100u;
+    if (*speedup_display_int > 99u) {
+        *speedup_display_int = 99u;
     }
 }
 
 /*
- * Format matches the RISC-V project:
- * HEX5:HEX4 = CPU cycles (>>6), HEX3:HEX2 = accel cycles, HEX1:HEX0 = speedup (rounded integer).
+ * Seven-seg display format:
+ * HEX5:HEX4 = round(CPU cycles / CPU_CYCLE_DIV) in hex (multiply by CPU_CYCLE_DIV),
+ * HEX3:HEX2 = round(accel cycles / ACCEL_CYCLE_DIV) in hex (multiply by ACCEL_CYCLE_DIV),
+ * HEX1:HEX0 = speedup ratio as rounded integer decimal (10 = 10x, 05 = 5x).
  */
-static void display_results(uint32_t cpu_cycles, uint32_t accel_cycles, uint32_t speedup_led)
+static void display_results(uint32_t cpu_cycles, uint32_t accel_cycles, uint32_t speedup_display_int)
 {
-    uint32_t cpu_scaled = cpu_cycles >> 6;
+    uint32_t cpu_scaled = (cpu_cycles + (CPU_CYCLE_DIV / 2u)) / CPU_CYCLE_DIV;
+    uint32_t accel_scaled = (accel_cycles + (ACCEL_CYCLE_DIV / 2u)) / ACCEL_CYCLE_DIV;
     uint32_t packed = 0u;
 
     if (cpu_scaled > 255u) {
         cpu_scaled = 255u;
     }
-    if (accel_cycles > 255u) {
-        accel_cycles = 255u;
+    if (accel_scaled > 255u) {
+        accel_scaled = 255u;
     }
-    if (speedup_led > 99u) {
-        speedup_led = 99u;
+    if (speedup_display_int > 99u) {
+        speedup_display_int = 99u;
     }
 
-    packed |= (speedup_led % 10u);
-    packed |= ((speedup_led / 10u) % 10u) << 4;
-    packed |= (accel_cycles & 0xFu) << 8;
-    packed |= ((accel_cycles >> 4) & 0xFu) << 12;
+    packed |= (speedup_display_int % 10u);
+    packed |= ((speedup_display_int / 10u) % 10u) << 4;
+    packed |= (accel_scaled & 0xFu) << 8;
+    packed |= ((accel_scaled >> 4) & 0xFu) << 12;
     packed |= (cpu_scaled & 0xFu) << 16;
     packed |= ((cpu_scaled >> 4) & 0xFu) << 20;
 
@@ -607,6 +626,8 @@ static void uart_print_result_row(const benchmark_case_t *tc,
     uart_putc(',');
     uart_puts(pattern_name(tc->pattern));
     uart_putc(',');
+    uart_put_u32(tc->seed);
+    uart_putc(',');
     uart_put_u32(nnz);
     uart_putc(',');
     uart_put_u32(cpu_cycles);
@@ -622,14 +643,18 @@ static void uart_print_result_row(const benchmark_case_t *tc,
 int main(void)
 {
     uint32_t cpu_cycles_results[NUM_TESTS];
-    uint32_t speedup_led_results[NUM_TESTS];
+    uint32_t speedup_display_results[NUM_TESTS];
     uint32_t pass_count = 0u;
 
     UartStdOutInit();
     sevenseg_init();
     uart_puts("\nSpMM benchmark sweep start\n");
     uart_puts("Mode: runtime symmetric INT8 quantization (A_values, B), INT32 accumulate\n");
-    uart_puts("ID,M,K,N,Sparsity,Pattern,NNZ,CPU,ACCEL,Speedup,Pass\n");
+    uart_puts("UART: simpleuart-compatible MMIO at 0x4000C000, 115200 8-N-1\n");
+    uart_puts("ID,M,K,N,Sparsity,Pattern,Seed,NNZ,CPU,ACCEL,Speedup,Pass\n");
+    uart_puts("Profile: RISC-V accelerator sweep cases T1..T12 (same IDs/seeds/reference accel cycles)\n");
+    uart_puts("7SEG: HEX5:HEX4=round(CPU/1024) hex, HEX3:HEX2=round(ACC/256) hex, HEX1:HEX0=SpeedupX dec\n");
+    uart_puts("LEDR[9:0]: current test case ID in binary (zero-extended)\n");
 
     for (uint32_t t = 0u; t < NUM_TESTS; t++) {
         const benchmark_case_t *tc = &benchmark_cases[t];
@@ -644,10 +669,11 @@ int main(void)
         uint32_t end_cycles;
         uint32_t cpu_cycles;
         uint32_t accel_cycles;
-        uint32_t speedup_led;
+        uint32_t speedup_display_int;
         uint32_t speedup_x100;
         int32_t checksum;
 
+        sevenseg_set_case_id(t + 1u);
         sevenseg_write_digits(0x888888u);
 
         nnz = generate_case_data(tc);
@@ -678,12 +704,12 @@ int main(void)
         checksum = checksum_matrix(C_cpu_q, tc->M * tc->N);
         benchmark_sink = checksum;
 
-        compute_speedups(cpu_cycles, accel_cycles, &speedup_x100, &speedup_led);
+        compute_speedups(cpu_cycles, accel_cycles, &speedup_x100, &speedup_display_int);
         cpu_cycles_results[t] = cpu_cycles;
-        speedup_led_results[t] = speedup_led;
+        speedup_display_results[t] = speedup_display_int;
         pass_count++;
 
-        display_results(cpu_cycles, accel_cycles, speedup_led);
+        display_results(cpu_cycles, accel_cycles, speedup_display_int);
         uart_print_result_row(tc, nnz, cpu_cycles, accel_cycles, speedup_x100, 1);
         delay_cycles(DISPLAY_DWELL_CYCLES);
     }
@@ -696,7 +722,8 @@ int main(void)
 
     while (1) {
         for (uint32_t t = 0u; t < NUM_TESTS; t++) {
-            display_results(cpu_cycles_results[t], accel_cycles_reference[t], speedup_led_results[t]);
+            sevenseg_set_case_id(t + 1u);
+            display_results(cpu_cycles_results[t], accel_cycles_reference[t], speedup_display_results[t]);
             delay_cycles(DISPLAY_DWELL_CYCLES);
         }
     }

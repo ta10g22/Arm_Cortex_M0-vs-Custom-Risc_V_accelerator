@@ -29,31 +29,34 @@
  */
 #include "CMSDK_CM0.h"
 
-#define UART0_BAUDDIV_50MHZ_115200 27u
+#define SIMPLEUART_BASE              (CMSDK_APB_BASE + 0xC000UL)
+#define SIMPLEUART_REG_DIV           (*(volatile uint32_t *)(SIMPLEUART_BASE + 0x0UL))
+#define SIMPLEUART_REG_DATA          (*(volatile uint32_t *)(SIMPLEUART_BASE + 0x4UL))
+#define SIMPLEUART_DIV_50MHZ_115200  434u
+#define SIMPLEUART_RX_EMPTY          0xFFFFFFFFu
 
 void UartStdOutInit(void)
 {
-  /* APB UART transmits one bit every 16 baud ticks.
-   * With a 50 MHz peripheral clock, BAUDDIV=27 gives ~115.7 kbaud.
-   * Host serial settings should be 115200 8-N-1 with flow control disabled.
-   */
-  CMSDK_UART0->BAUDDIV = UART0_BAUDDIV_50MHZ_115200;
-  CMSDK_UART0->CTRL    = 0x01; // TX only, normal baud generator
-  CMSDK_GPIO1->ALTFUNCSET = (1<<1); // Port enable
+  /* Mirror the PicoSoC simpleuart setup used in the RISC-V design. */
+  SIMPLEUART_REG_DIV = SIMPLEUART_DIV_50MHZ_115200;
   return;
 }
 // Output a character
 unsigned char UartPutc(unsigned char my_ch)
 {
-  while ((CMSDK_UART0->STATE & 1)); // Wait if Transmit Holding register is full
-  CMSDK_UART0->DATA = my_ch; // write to transmit holding register
+  SIMPLEUART_REG_DATA = (uint32_t)my_ch;
   return (my_ch);
 }
 // Get a character
 unsigned char UartGetc(void)
 {
-  while ((CMSDK_UART0->STATE & 2)==0); // Wait if Receive Holding register is empty
-  return (CMSDK_UART0->DATA);
+  uint32_t value;
+
+  do {
+    value = SIMPLEUART_REG_DATA;
+  } while (value == SIMPLEUART_RX_EMPTY);
+
+  return (unsigned char)(value & 0xFFu);
 }
 
 void UartEndSimulation(void)

@@ -293,6 +293,20 @@ module cmsdk_mcu_system #(
   wire     [31:0]   exp_pwdata;
   wire              exp_pwrite;
   wire              exp_penable;
+  wire              ext12_psel;
+  wire     [31:0]   ext12_prdata;
+  wire              ext12_pready;
+  wire              ext12_pslverr;
+  wire      [1:0]   ext12_word_addr;
+  wire              ext12_access;
+  wire      [3:0]   simpleuart_div_we;
+  wire              simpleuart_dat_we;
+  wire              simpleuart_dat_re;
+  wire     [31:0]   simpleuart_div_do;
+  wire     [31:0]   simpleuart_dat_do;
+  wire              simpleuart_dat_wait;
+  wire              simpleuart_txd;
+  wire              apb_uart0_txd;
 
   wire     [33:0]   WICSENSE;       // Not used
 
@@ -870,7 +884,7 @@ module cmsdk_mcu_system #(
 
   // APB subsystem for timers, UARTs
   cmsdk_apb_subsystem_m0ds #(
-    .APB_EXT_PORT12_ENABLE   (0),
+    .APB_EXT_PORT12_ENABLE   (1),
     .APB_EXT_PORT13_ENABLE   (0),
     .APB_EXT_PORT14_ENABLE   (0),
     .APB_EXT_PORT15_ENABLE   (INCLUDE_DMA),
@@ -918,15 +932,15 @@ module cmsdk_mcu_system #(
     .PWDATA        (exp_pwdata[31:0]),
     .PENABLE       (exp_penable),
 
-    .ext12_psel    (),
+    .ext12_psel    (ext12_psel),
     .ext13_psel    (),
     .ext14_psel    (),
     .ext15_psel    (dmac_psel),
 
   // Input from APB devices on APB expansion ports
-    .ext12_prdata  (32'h00000000),
-    .ext12_pready  (1'b1),
-    .ext12_pslverr (1'b0),
+    .ext12_prdata  (ext12_prdata),
+    .ext12_pready  (ext12_pready),
+    .ext12_pslverr (ext12_pslverr),
 
     .ext13_prdata  (32'h00000000),
     .ext13_pready  (1'b1),
@@ -945,7 +959,7 @@ module cmsdk_mcu_system #(
   // Peripherals
     // UART
     .uart0_rxd     (uart0_rxd),
-    .uart0_txd     (uart0_txd),
+    .uart0_txd     (apb_uart0_txd),
     .uart0_txen    (uart0_txen),
 
     .uart1_rxd     (uart1_rxd),
@@ -975,6 +989,41 @@ module cmsdk_mcu_system #(
    // reset output
     .watchdog_reset      (WDOGRESETREQ)
   );
+
+  // APB extension port 12 hosts PicoSoC-style simpleuart registers at 0x4000_C000:
+  //   +0x0 : divider register
+  //   +0x4 : data register
+  assign ext12_word_addr = exp_paddr[3:2];
+  assign ext12_access    = ext12_psel & exp_penable;
+
+  assign simpleuart_div_we = (ext12_access & exp_pwrite & (ext12_word_addr == 2'b00)) ? 4'b1111 : 4'b0000;
+  assign simpleuart_dat_we = ext12_access & exp_pwrite & (ext12_word_addr == 2'b01);
+  assign simpleuart_dat_re = ext12_access & (~exp_pwrite) & (ext12_word_addr == 2'b01);
+
+  assign ext12_prdata  = (ext12_word_addr == 2'b00) ? simpleuart_div_do :
+                         (ext12_word_addr == 2'b01) ? simpleuart_dat_do : 32'h00000000;
+  assign ext12_pready  = ~(ext12_access & exp_pwrite & (ext12_word_addr == 2'b01) & simpleuart_dat_wait);
+  assign ext12_pslverr = 1'b0;
+
+  simpleuart #(
+    .DEFAULT_DIV(434)
+  ) u_simpleuart (
+    .clk          (PCLK),
+    .resetn       (PRESETn),
+    .ser_tx       (simpleuart_txd),
+    .ser_rx       (uart0_rxd),
+    .reg_div_we   (simpleuart_div_we),
+    .reg_div_di   (exp_pwdata),
+    .reg_div_do   (simpleuart_div_do),
+    .reg_dat_we   (simpleuart_dat_we),
+    .reg_dat_re   (simpleuart_dat_re),
+    .reg_dat_di   (exp_pwdata),
+    .reg_dat_do   (simpleuart_dat_do),
+    .reg_dat_wait (simpleuart_dat_wait)
+  );
+
+  // Drive the board UART pin from simpleuart (RISC-V style path).
+  assign uart0_txd = simpleuart_txd;
   
   // Connect system bus to external
   assign   HADDR  = sys_haddr;

@@ -24,6 +24,7 @@ set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_
 # ============================================================
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/soc_top.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/quartus_ahb_rom.sv
+set_global_assignment -name VERILOG_FILE ../rtl/simpleuart.v
 set_global_assignment -name VERILOG_FILE ../../IP/arm_m0/RevC/SMM_M0DS/fpga_top/verilog/cmsdk_mcu_system.v
 set_global_assignment -name VERILOG_FILE ../../IP/arm_m0/RevC/SMM_M0DS/fpga_top/verilog/cmsdk_mcu_sysctrl.v
 set_global_assignment -name VERILOG_FILE ../../IP/arm_m0/RevC/SMM_M0DS/fpga_top/verilog/cmsdk_mcu_stclkctrl.v

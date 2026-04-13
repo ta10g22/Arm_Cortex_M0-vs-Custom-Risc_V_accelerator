@@ -169,10 +169,8 @@ module soc_top (
 
     always_comb begin
         led = 10'h000;
-        for (int i = 0; i < 10; i++) begin
-            if (p0_outen[i] && !p0_altfunc[i]) begin
-                led[i] = p0_out[i];
-            end
+        if ((p1_outen[15:8] == 8'hFF) && (p1_altfunc[15:8] == 8'h00)) begin
+            led[9:0] = {2'b00, p1_out[15:8]};
         end
 
         hex0 = hex_decode(p0_out[3:0]);
