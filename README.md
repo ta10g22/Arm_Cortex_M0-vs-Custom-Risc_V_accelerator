@@ -57,6 +57,10 @@ The clean comparison for this repo is:
 - measured with the platform MMIO cycle counter at `FPGASYS->COUNTCYC`
 - reported over UART
 
+Current DE1-SoC wrapper UART expectation:
+
+- `115200`, `8-N-1`, no flow control on `uart_tx`/`uart_rx`
+
 The cycle counter register definition is already present in [v2mm1.h](/Users/admin/Documents/GitHub/Arm_Cortex_M0-vs-Custom-Risc_V_accelerator/IP/arm_m0/software/common/fpga_defs/v2mm1.h:82).
 
 ## Software Build

@@ -29,12 +29,15 @@
  */
 #include "CMSDK_CM0.h"
 
+#define UART0_BAUDDIV_50MHZ_115200 27u
+
 void UartStdOutInit(void)
 {
   /* APB UART transmits one bit every 16 baud ticks.
    * With a 50 MHz peripheral clock, BAUDDIV=27 gives ~115.7 kbaud.
+   * Host serial settings should be 115200 8-N-1 with flow control disabled.
    */
-  CMSDK_UART0->BAUDDIV = 27;
+  CMSDK_UART0->BAUDDIV = UART0_BAUDDIV_50MHZ_115200;
   CMSDK_UART0->CTRL    = 0x01; // TX only, normal baud generator
   CMSDK_GPIO1->ALTFUNCSET = (1<<1); // Port enable
   return;

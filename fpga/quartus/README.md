@@ -45,6 +45,7 @@ Use the same external USB-to-TTL wiring as before:
 - `uart_rx` -> `GPIO_0[1]` -> `PIN_Y17`
 - common GND
 - 3.3V TTL levels only
+- terminal settings: `115200`, `8-N-1`, no flow control
 
 ## Firmware Files
 
